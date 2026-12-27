@@ -36,6 +36,10 @@
             <span class="status-led"></span>
             <span id="backend-text">API Connecting…</span>
           </div>
+          <button id="btn-pitch-report" class="icon-btn" title="Live Pitch & Weather Report">Pitch &amp; Weather</button>
+          <button id="btn-test-four" class="icon-btn" title="Test your FOUR audio clip">▶ Test 4</button>
+          <button id="btn-test-six" class="icon-btn" title="Test your trimmed SIXER audio clip">▶ Test 6</button>
+          <button id="btn-toggle-sound" class="icon-btn active" title="Toggle Cricket Sound FX & Umpire Voice">Sound ON</button>
           <button id="btn-toggle-math" class="icon-btn active" title="Show/Hide Math Panel">Math Panel</button>
         </div>
       </header>
@@ -54,6 +58,12 @@
       <!-- Short Hint Toast -->
       <div id="toast" class="event-banner hidden"></div>
 
+      <!-- Simple Live Cricket Commentary Strip -->
+      <div id="commentary-bar" class="commentary-bar hidden">
+        <span class="comm-dot"></span>
+        <span id="commentary-text">Press BOWL to start the match!</span>
+      </div>
+
       <!-- Dedicated LBW Review Card (shown only when clicking LBW Review) -->
       <div id="lbw-review-modal" class="lbw-review-modal hidden">
         <div class="lbw-modal-head">
@@ -61,6 +71,15 @@
           <button id="btn-close-lbw" class="mini-btn" style="padding:1px 6px;font-size:10px">×</button>
         </div>
         <div id="lbw-modal-body" class="lbw-modal-body"></div>
+      </div>
+
+      <!-- Real-Life Pitch & Live Weather Report Modal -->
+      <div id="report-modal" class="report-modal hidden">
+        <div class="report-modal-head">
+          <span>PITCH &amp; WEATHER REPORT</span>
+          <button id="btn-close-report" class="mini-btn" style="padding:1px 6px;font-size:10px">×</button>
+        </div>
+        <div id="report-modal-body" class="report-modal-body"></div>
       </div>
 
       <!-- Minimal Bottom Control Bar -->

@@ -28,9 +28,16 @@ export function renderMathPanel(container, analysis, reconstruction) {
 
   const check = analysis.rankNullityCheck;
   const eqColor = check.rank === 3 ? '#34d399' : '#fbbf24';
-  const condStr = analysis.conditionNumber !== null && analysis.conditionNumber !== undefined
-    ? analysis.conditionNumber.toFixed(2)
+  const condVal = analysis.conditionNumber;
+  const condStr = condVal !== null && condVal !== undefined
+    ? condVal.toFixed(2)
     : '∞ (rank-deficient)';
+  const condColor = condVal === null || condVal >= 5.0
+    ? '#f87171'
+    : condVal >= 3.0 ? '#fbbf24' : '#34d399';
+  const weakBanner = analysis.geometryQuality === 'weak'
+    ? `<div class="math-note" style="border-color:rgba(251,146,60,0.65);color:#fed7aa;background:rgba(124,45,18,0.35)"><strong>⚠ Ill-Conditioned Geometry:</strong> Technically Rank 3, but cameras are only ${analysis.minPairAngleDeg?.toFixed(1) ?? '?'}° apart — <code>cond(A) = ${condStr}</code> amplifies 2D pixel noise into large depth error.</div>`
+    : '';
 
   const rmseStr = reconstruction && reconstruction.rmse !== null && reconstruction.rmse !== undefined
     ? `${(reconstruction.rmse * 100).toFixed(2)} cm`
@@ -53,9 +60,11 @@ export function renderMathPanel(container, analysis, reconstruction) {
     </div>
 
     <div class="grid-2" style="font-size:10px">
-      <div class="matrix-box" style="padding:4px 6px">cond(A): <strong style="color:#fff">${condStr}</strong></div>
+      <div class="matrix-box" style="padding:4px 6px">cond(A): <strong style="color:${condColor}">${condStr}</strong></div>
       <div class="matrix-box" style="padding:4px 6px">RMSE: <strong style="color:#fff">${rmseStr}</strong></div>
     </div>
+
+    ${weakBanner}
 
     <div style="font-size:9.5px;color:#94a3b8;margin-top:2px">Stacked Matrix A [${analysis.stackedShape[0]}×${analysis.stackedShape[1]}]</div>
     <div class="matrix-box">${fmtMatrix(analysis.stackedMatrix)}</div>

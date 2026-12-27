@@ -13,19 +13,19 @@ if (Test-Path "C:\Program Files\Python314\python.exe") {
 }
 
 Write-Host "Starting FastAPI backend on http://127.0.0.1:8000 ..." -ForegroundColor Cyan
-$backendJob = Start-Process -FilePath $PythonExe -ArgumentList "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8000", "--reload" -WorkingDirectory $BackendDir -PassThru -NoNewWindow
+$backendJob = Start-Process -FilePath $PythonExe -ArgumentList "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8000" -WorkingDirectory $BackendDir -PassThru -NoNewWindow
 
 Start-Sleep -Seconds 2
 
 Write-Host "Starting Vite frontend on http://localhost:5173 ..." -ForegroundColor Green
-$frontendJob = Start-Process -FilePath "npm.cmd" -ArgumentList "run", "dev" -WorkingDirectory $FrontendDir -PassThru -NoNewWindow
+$frontendJob = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "npm.cmd run dev -- --port 5173 --host 0.0.0.0" -WorkingDirectory $FrontendDir -PassThru -NoNewWindow
 
 Write-Host ""
 Write-Host "=====================================================" -ForegroundColor Yellow
 Write-Host " Vanishing Directions is running!" -ForegroundColor Yellow
 Write-Host "   Frontend: http://localhost:5173" -ForegroundColor White
 Write-Host "   Backend : http://127.0.0.1:8000/docs" -ForegroundColor White
-Write-Host "   Press Ctrl+C to stop both servers." -ForegroundColor Gray
+Write-Host "   Keep this window open. Press Ctrl+C to stop both." -ForegroundColor Gray
 Write-Host "=====================================================" -ForegroundColor Yellow
 
 try {

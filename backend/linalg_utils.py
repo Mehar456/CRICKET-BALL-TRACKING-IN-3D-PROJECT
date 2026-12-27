@@ -107,24 +107,32 @@ def compute_range_basis(matrix: np.ndarray, tol: float = RANK_TOL) -> np.ndarray
     return u[:, :rank]
 
 
-def detect_parallel_camera_pairs(forwards: List[np.ndarray], angle_thresh_deg: float = 5.0) -> List[Dict[str, Any]]:
+def detect_parallel_camera_pairs(
+    forwards: List[np.ndarray],
+    angle_thresh_deg: float = 25.0,
+    strict_parallel_deg: float = 5.0,
+) -> List[Dict[str, Any]]:
     """
-    Detect pairs of cameras looking along nearly parallel (or anti-parallel) directions.
-    Because A_i has the same null space for d and -d, opposing cameras also fail to
-    resolve depth!
+    Detect pairs of cameras looking along parallel, anti-parallel, or near-parallel
+    directions.
+
+    - angle < strict_parallel_deg (5 deg): degenerate ("parallel") — nullity stays 1.
+    - strict_parallel_deg <= angle < angle_thresh_deg (25 deg): "near-parallel" —
+      mathematically rank 3, yet ill-conditioned so slight 2D noise blows up depth error!
     """
     warnings: List[Dict[str, Any]] = []
-    cos_thresh = float(np.cos(np.deg2rad(angle_thresh_deg)))
     for i in range(len(forwards)):
         for j in range(i + 1, len(forwards)):
             dot = abs(float(np.dot(forwards[i], forwards[j])))
-            if dot >= cos_thresh:
-                clamped = float(np.clip(dot, -1.0, 1.0))
-                angle_deg = float(np.rad2deg(np.arccos(clamped)))
+            clamped = float(np.clip(dot, -1.0, 1.0))
+            angle_deg = float(np.rad2deg(np.arccos(clamped)))
+            if angle_deg < angle_thresh_deg:
+                severity = "parallel" if angle_deg < strict_parallel_deg else "near-parallel"
                 warnings.append({
                     "camA": i,
                     "camB": j,
                     "angleDeg": round(angle_deg, 2),
+                    "severity": severity,
                 })
     return warnings
 
@@ -157,8 +165,60 @@ def analyze_cameras(cameras: List[Dict[str, float]]) -> Dict[str, Any]:
     else:
         condition_number = None
 
-    parallel_pairs = detect_parallel_camera_pairs(forwards, angle_thresh_deg=5.0)
-    near_parallel_warning = (len(cameras) >= 2 and (nullity >= 1 or len(parallel_pairs) > 0))
+    # Check pairwise camera separation & conditioning honestly
+    min_pair_angle: float | None = None
+    if len(forwards) >= 2:
+        pair_angles = [
+            float(np.rad2deg(np.arccos(np.clip(abs(float(np.dot(forwards[i], forwards[j]))), -1.0, 1.0))))
+            for i in range(len(forwards))
+            for j in range(i + 1, len(forwards))
+        ]
+        min_pair_angle = round(min(pair_angles), 2)
+
+    parallel_pairs = detect_parallel_camera_pairs(forwards, angle_thresh_deg=25.0, strict_parallel_deg=5.0)
+    has_degenerate = nullity >= 1 or any(p["severity"] == "parallel" for p in parallel_pairs)
+    has_weak_geometry = (
+        len(cameras) >= 2
+        and not has_degenerate
+        and (
+            (condition_number is not None and condition_number >= 5.0)
+            or any(p["severity"] == "near-parallel" for p in parallel_pairs)
+        )
+    )
+
+    if len(cameras) == 1:
+        geometry_quality = "degenerate"
+        warning_message = "Only 1 camera active — Nullity = 1 (depth lost along line of sight)."
+    elif has_degenerate:
+        geometry_quality = "degenerate"
+        if parallel_pairs:
+            p0 = parallel_pairs[0]
+            warning_message = (
+                f"Parallel/opposite cameras (Cam {p0['camA'] + 1} & Cam {p0['camB'] + 1}, "
+                f"{p0['angleDeg']:.1f}° apart) — Nullity stays 1! Move a camera to break collinearity."
+            )
+        else:
+            warning_message = "Cameras are collinear — Nullity stays 1! Move a camera to break collinearity."
+    elif has_weak_geometry:
+        geometry_quality = "weak"
+        cond_txt = f"{condition_number:.2f}" if condition_number is not None else "∞"
+        if parallel_pairs:
+            p0 = parallel_pairs[0]
+            warning_message = (
+                f"Near-parallel cameras: Cam {p0['camA'] + 1} & Cam {p0['camB'] + 1} are only "
+                f"{p0['angleDeg']:.1f}° apart (cond(A) = {cond_txt}) — slight 2D noise causes large 3D depth error! "
+                "Separate cameras toward 60°–90°."
+            )
+        else:
+            warning_message = (
+                f"Weak camera geometry (cond(A) = {cond_txt}) — depth error is heavily amplified. "
+                "Spread cameras apart toward 60°–90°."
+            )
+    else:
+        geometry_quality = "good"
+        warning_message = None
+
+    near_parallel_warning = len(cameras) >= 2 and (has_degenerate or has_weak_geometry)
 
     per_camera_info = []
     for idx, (cam, mat, fwd) in enumerate(zip(cameras, matrices, forwards)):
@@ -200,6 +260,9 @@ def analyze_cameras(cameras: List[Dict[str, float]]) -> Dict[str, Any]:
         "singularValues": [round(float(v), 6) for v in singular_values],
         "conditionNumber": round(condition_number, 4) if condition_number is not None else None,
         "parallelPairs": parallel_pairs,
+        "minPairAngleDeg": min_pair_angle,
+        "geometryQuality": geometry_quality,
+        "warningMessage": warning_message,
         "hasParallelWarning": near_parallel_warning,
         "recoverable3D": rank == 3,
     }
@@ -372,9 +435,24 @@ def predict_lbw_and_stumps(
     if pts.shape[0] < 4 or ts.shape[0] != pts.shape[0]:
         raise ValueError("Need at least 4 time-stamped 3D points for LBW prediction.")
 
-    # Auto-detect bounce index if not provided (minimum y along path before stumps)
+    # Detect bounce index accurately; if ball never pitched (full toss / very late y-min), use full flight!
+    is_full_toss = False
     if bounce_index is None:
-        bounce_index = int(np.argmin(pts[:, 1]))
+        pre_stump_mask = pts[:, 2] >= (stumps_z - 0.1)
+        valid_idx = np.where(pre_stump_mask)[0]
+        if len(valid_idx) >= 4:
+            cand_idx = int(valid_idx[int(np.argmin(pts[valid_idx, 1]))])
+            if pts[cand_idx, 1] > 0.18 or cand_idx >= pts.shape[0] - 3:
+                is_full_toss = True
+                bounce_index = 0
+            else:
+                bounce_index = cand_idx
+        else:
+            is_full_toss = True
+            bounce_index = 0
+    elif bounce_index < 0 or bounce_index >= pts.shape[0] - 3:
+        is_full_toss = True
+        bounce_index = 0
     bounce_index = max(0, min(int(bounce_index), pts.shape[0] - 4))
 
     post_pts = pts[bounce_index:]
@@ -390,11 +468,16 @@ def predict_lbw_and_stumps(
     Az = np.column_stack([np.ones_like(dt), dt])
     (z0, vz), _, _, _ = np.linalg.lstsq(Az, post_pts[:, 2], rcond=None)
 
-    # Fit x(dt) = x0 + vx * dt + 0.5 * ax * dt^2 via lstsq (captures swing/spin drift)
+    # Regularized (ridge-damped) fit for x(dt) = x0 + vx*dt + 0.5*ax*dt^2:
+    # avoids wild quadratic overfitting when 2D camera noise is present over ~0.15s post-bounce!
     Ax = np.column_stack([np.ones_like(dt), dt, 0.5 * dt ** 2])
-    (x0, vx, ax), _, _, _ = np.linalg.lstsq(Ax, post_pts[:, 0], rcond=None)
+    span = float(max(1e-3, dt[-1] - dt[0]))
+    lam_ax = 0.08 if span >= 0.25 else 0.65
+    reg = np.diag([0.0, 0.0, lam_ax])
+    x_coef = np.linalg.solve(Ax.T @ Ax + reg, Ax.T @ post_pts[:, 0])
+    x0, vx, ax = float(x_coef[0]), float(x_coef[1]), float(x_coef[2])
 
-    # Fit y(dt) + 0.5 * g * dt^2 = y0 + vy * dt via lstsq (vertical parabola)
+    # Fit y(dt) + 0.5 * g * dt^2 = y0 + vy * dt via lstsq (exact gravity-constrained parabola)
     y_adj = post_pts[:, 1] + 0.5 * gravity * dt ** 2
     Ay = np.column_stack([np.ones_like(dt), dt])
     (y0, vy), _, _, _ = np.linalg.lstsq(Ay, y_adj, rcond=None)
@@ -403,13 +486,18 @@ def predict_lbw_and_stumps(
         raise ValueError("Ball is not moving toward the stumps.")
 
     dt_stumps = float((stumps_z - z0) / vz)
-    # Build smooth extrapolated curve from last observed point to slightly past stumps
-    dt_start = float(dt[-1])
-    if dt_stumps < dt_start:
-        # Ball already reached/passed stumps; still evaluate intersection cleanly
-        sample_dts = np.linspace(0.0, max(dt_stumps, 0.05), 24)
+    # Build continuous DRS projected curve starting at the impact/last tracked point through stumps
+    dt_last = float(dt[-1])
+    if impact_point and len(impact_point) == 3:
+        dt_imp = float((float(impact_point[2]) - z0) / vz)
+        dt_start = float(np.clip(dt_imp, 0.0, max(0.0, dt_stumps - 0.01)))
     else:
-        sample_dts = np.linspace(dt_start, dt_stumps + 0.03, 28)
+        dt_start = float(min(dt_last, max(0.0, dt_stumps - 0.01)))
+
+    if dt_stumps <= dt_start + 1e-4:
+        sample_dts = np.linspace(max(0.0, dt_stumps - 0.08), max(dt_stumps, 0.05), 24)
+    else:
+        sample_dts = np.linspace(dt_start, dt_stumps + 0.025, 28)
 
     proj_x = x0 + vx * sample_dts + 0.5 * ax * sample_dts ** 2
     proj_y = np.maximum(0.0, y0 + vy * sample_dts - 0.5 * gravity * sample_dts ** 2)
@@ -424,7 +512,7 @@ def predict_lbw_and_stumps(
     pitch_z = float(pts[bounce_index, 2])
     pitch_dist_from_stumps = float(abs(pitch_z - stumps_z))
 
-    if pitch_dist_from_stumps > 18.0:
+    if is_full_toss or pitch_dist_from_stumps > 18.0:
         pitching = "Full Toss"
     elif pitch_x > STUMPS_HALF_WIDTH + BALL_RADIUS:
         pitching = "Outside Leg"
@@ -436,6 +524,7 @@ def predict_lbw_and_stumps(
     # Impact zone (at batsman's pad if provided, else last tracked point)
     imp = impact_point if (impact_point and len(impact_point) == 3) else pts[-1].tolist()
     imp_x = float(imp[0])
+    imp_offset_cm = round(imp_x * 100.0, 1)
     if abs(imp_x) <= STUMPS_HALF_WIDTH:
         impact_zone = "IN LINE"
     elif abs(imp_x) <= STUMPS_HALF_WIDTH + BALL_RADIUS:
@@ -505,6 +594,8 @@ def predict_lbw_and_stumps(
         "pitching": pitching,
         "pitchOffsetCm": round(pitch_cm, 1),
         "impact": impact_zone,
+        "impactOffsetCm": imp_offset_cm,
+        "stumpHeightCm": round(max(0.0, impact_y) * 100.0, 1),
         "wickets": wickets_verdict,
         "decision": decision,
         "reason": reason,

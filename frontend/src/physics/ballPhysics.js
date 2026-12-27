@@ -286,16 +286,32 @@ export function simulateDelivery(params, options = {}) {
   let postBat = false;
   const pitchGrip = params.pitchGrip ?? 0.55;
 
-  // Determine batting plan once the ball approaches
+  // Determine natural batting response matched to actual ball line, height & speed
   function chooseAutoShot(ballPos) {
     if (forceEvent === 'lbw' || forceEvent === 'bowled') return 'miss';
     if (forceEvent === 'catch') return 'loft';
-    if (Math.abs(ballPos[0]) < STUMPS_HALF_WIDTH + 0.04 && ballPos[1] < STUMPS_HEIGHT + 0.03) {
-      return Math.random() < 0.35 ? 'miss' : 'defend';
+    // Well outside off-stump -> shoulder arms leave or crisp cut if high enough
+    if (handSign * ballPos[0] < -0.44) {
+      return ballPos[1] > 0.72 ? 'cut' : 'leave';
     }
-    if (ballPos[1] > 0.92) return 'pull';
-    if (ballPos[2] < -7.5 && ballPos[1] < 0.65) return Math.random() < 0.45 ? 'loft' : 'drive';
-    return Math.random() < 0.35 ? 'loft' : Math.random() < 0.6 ? 'drive' : 'defend';
+    // Straight at stumps -> compact defend, flick/drive, or occasionally beaten (LBW/bowled)
+    if (Math.abs(ballPos[0]) < STUMPS_HALF_WIDTH + 0.06 && ballPos[1] < STUMPS_HEIGHT + 0.05) {
+      const r = Math.random();
+      if (r < 0.24) return 'miss';
+      if (r < 0.62) return 'defend';
+      return 'drive';
+    }
+    // Short / bouncer -> pull across mid-wicket or square cut outside off
+    if (ballPos[1] > 0.88) {
+      return handSign * ballPos[0] < -0.14 ? 'cut' : 'pull';
+    }
+    // Full / half-volley -> flowing drive or lofted stroke
+    if (ballPos[2] < -7.4 && ballPos[1] < 0.68) {
+      return Math.random() < 0.38 ? 'loft' : 'drive';
+    }
+    // Good length -> mix of solid defence, crisp drive, and occasional loft
+    const r = Math.random();
+    return r < 0.34 ? 'defend' : r < 0.76 ? 'drive' : 'loft';
   }
 
   // Simulate straight no-spin line reference to measure lateral swing/turn deviation
@@ -375,7 +391,7 @@ export function simulateDelivery(params, options = {}) {
       const reachableX = Math.abs(pos[0]) < 0.78;
       const reachableY = pos[1] >= 0.05 && pos[1] <= 1.38;
 
-      if (resolvedShot !== 'miss' && reachableX && reachableY) {
+      if (resolvedShot !== 'miss' && resolvedShot !== 'leave' && reachableX && reachableY) {
         batHit = true;
         postBat = true;
         batHitPoint = [...pos];
@@ -385,33 +401,49 @@ export function simulateDelivery(params, options = {}) {
           vel = [vel[0] * 0.4 + handSign * -1.4, Math.abs(vel[1]) * 0.4 + 1.8, 3.8 + Math.random() * 1.6];
           outcome = 'DOT';
         } else if (resolvedShot === 'drive') {
-          const hitSpeed = 22 + Math.random() * 11;
-          const offAngle = handSign * -(0.32 + Math.random() * 0.48); // Through covers!
-          const airLift = Math.random() < 0.35 ? 6.2 + Math.random() * 2.8 : 1.6 + Math.random() * 2.4;
+          const isExplicit = shotType === 'drive';
+          const hitSpeed = isExplicit ? 33 + Math.random() * 4 : 22 + Math.random() * 11;
+          const offAngle = handSign * -(0.32 + Math.random() * 0.42); // Piercing through covers!
+          const airLift = isExplicit ? 1.8 + Math.random() * 1.4 : (Math.random() < 0.35 ? 6.2 + Math.random() * 2.8 : 1.6 + Math.random() * 2.4);
           vel = [Math.sin(offAngle) * hitSpeed, airLift, Math.cos(offAngle) * hitSpeed];
-          outcome = hitSpeed > 30 && airLift < 4.5 ? 'FOUR' : 'RUN';
+          outcome = isExplicit || (hitSpeed > 30 && airLift < 4.5) ? 'FOUR' : 'RUN';
+        } else if (resolvedShot === 'cut') {
+          const hitSpeed = 24 + Math.random() * 11;
+          const cutAngle = handSign * -(1.25 + Math.random() * 0.55); // Past point / backward point!
+          const airLift = 1.4 + Math.random() * 3.0;
+          vel = [Math.sin(cutAngle) * hitSpeed, airLift, Math.cos(cutAngle) * hitSpeed];
+          outcome = hitSpeed > 28 ? 'FOUR' : 'RUN';
         } else if (resolvedShot === 'loft') {
-          // Aim specifically near a real inner/deep fielder so catches happen dramatically!
-          const targetIdx = forceEvent === 'catch'
-            ? (handSign > 0 ? 2 : 5) // Cover or Mid-Wicket!
-            : [2, 3, 4, 5, 6][Math.floor(Math.random() * 5)];
-          const fSpot = FIELDER_SPOTS[targetIdx];
-          const dx = fSpot.x - pos[0];
-          const dz = fSpot.z - pos[2];
-          const dist = Math.hypot(dx, dz);
-          const flightT = forceEvent === 'catch' ? 1.18 : 1.05 + Math.random() * 0.55;
-          const vx = dx / flightT;
-          const vz = dz / flightT;
-          // Choose vertical velocity so ball arrives right around chest/head catch height (1.45 m)
-          const catchTargetH = forceEvent === 'catch' ? 1.48 : (Math.random() < 0.72 ? 1.4 + Math.random() * 0.8 : 3.9);
-          const vy = (catchTargetH - pos[1] + 0.5 * GRAVITY * flightT * flightT) / flightT;
-          vel = [vx, vy, vz];
-          outcome = dist > 26 ? 'SIX' : 'FOUR';
+          if (shotType === 'loft') {
+            // Explicit Loft (6): towering high arc sailing cleanly over the boundary!
+            const hitSpeed = 30 + Math.random() * 5;
+            const loftAngle = handSign * -(0.18 + Math.random() * 0.38);
+            vel = [Math.sin(loftAngle) * hitSpeed, 14.5 + Math.random() * 2.5, Math.cos(loftAngle) * hitSpeed];
+            outcome = 'SIX';
+          } else {
+            // Aim specifically near a real inner/deep fielder so catches happen dramatically!
+            const targetIdx = forceEvent === 'catch'
+              ? (handSign > 0 ? 2 : 5) // Cover or Mid-Wicket!
+              : [2, 3, 4, 5, 6][Math.floor(Math.random() * 5)];
+            const fSpot = FIELDER_SPOTS[targetIdx];
+            const dx = fSpot.x - pos[0];
+            const dz = fSpot.z - pos[2];
+            const dist = Math.hypot(dx, dz);
+            const flightT = forceEvent === 'catch' ? 1.18 : 1.05 + Math.random() * 0.55;
+            const vx = dx / flightT;
+            const vz = dz / flightT;
+            // Choose vertical velocity so ball arrives right around chest/head catch height (1.45 m)
+            const catchTargetH = forceEvent === 'catch' ? 1.48 : (Math.random() < 0.72 ? 1.4 + Math.random() * 0.8 : 3.9);
+            const vy = (catchTargetH - pos[1] + 0.5 * GRAVITY * flightT * flightT) / flightT;
+            vel = [vx, vy, vz];
+            outcome = dist > 26 ? 'SIX' : 'FOUR';
+          }
         } else if (resolvedShot === 'pull') {
-          const hitSpeed = 25 + Math.random() * 13;
+          const isExplicit = shotType === 'pull';
+          const hitSpeed = isExplicit ? 33 + Math.random() * 6 : 25 + Math.random() * 13;
           const legAngle = handSign * (0.85 + Math.random() * 0.55); // Through mid-wicket!
-          vel = [Math.sin(legAngle) * hitSpeed, 7.6 + Math.random() * 5.8, Math.cos(legAngle) * hitSpeed];
-          outcome = vel[1] > 10.5 && hitSpeed > 30 ? 'SIX' : 'FOUR';
+          vel = [Math.sin(legAngle) * hitSpeed, (isExplicit ? 10.2 : 7.6) + Math.random() * 5.2, Math.cos(legAngle) * hitSpeed];
+          outcome = vel[1] > 11.2 && hitSpeed > 32 ? 'SIX' : 'FOUR';
         }
       }
     }

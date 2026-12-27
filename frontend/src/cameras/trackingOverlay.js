@@ -207,9 +207,38 @@ export class TrackingOverlay {
     if (!points || points.length < 2) return;
     const vecs = points.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
     const curve = new THREE.CatmullRomCurve3(vecs);
-    const geo = new THREE.TubeGeometry(curve, Math.min(120, points.length * 2), 0.032, 8, false);
+    const geo = new THREE.TubeGeometry(curve, Math.min(120, Math.max(8, points.length * 2)), 0.028, 8, false);
     const mat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.9 });
     this.trueTrailLine = new THREE.Mesh(geo, mat);
+    this.scene.add(this.trueTrailLine);
+  }
+
+  /** Draw ball trail progressively only up to the ball's current position (no early red line!). */
+  updateLiveTrail(points, upToIndex, colorHex = 0xf8fafc, radius = 0.024) {
+    if (this.trueTrailLine) {
+      this.scene.remove(this.trueTrailLine);
+      this.trueTrailLine.geometry.dispose();
+      this.trueTrailLine.material?.dispose?.();
+      this.trueTrailLine = null;
+    }
+    if (!points || upToIndex < 1) return;
+    const slice = points.slice(0, Math.min(points.length, upToIndex + 1));
+    if (slice.length < 2) return;
+    const vecs = slice.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
+    const geo = new THREE.BufferGeometry().setFromPoints(vecs);
+    const mat = new THREE.LineBasicMaterial({ color: colorHex, transparent: true, opacity: 0.85 });
+    // Thin crisp tube only for smooth DRS review replay; sleek line during live bowling
+    if (radius > 0.026 && slice.length >= 3) {
+      geo.dispose();
+      mat.dispose();
+      const curve = new THREE.CatmullRomCurve3(vecs);
+      const tGeo = new THREE.TubeGeometry(curve, Math.min(100, slice.length * 3), radius, 8, false);
+      const tMat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.92 });
+      this.trueTrailLine = new THREE.Mesh(tGeo, tMat);
+      this.scene.add(this.trueTrailLine);
+      return;
+    }
+    this.trueTrailLine = new THREE.Line(geo, mat);
     this.scene.add(this.trueTrailLine);
   }
 
@@ -276,32 +305,43 @@ export class TrackingOverlay {
   }
 
   /**
-   * Draw DRS / Hawk-Eye extrapolated LBW path + impact ring at stumps plane.
+   * Draw DRS / Hawk-Eye extrapolated LBW path progressively (0..1) + impact ring at stumps plane.
    */
-  setLbwProjection(lbw) {
+  setLbwProjection(lbw, progress = 1.0) {
     while (this.lbwGroup.children.length) {
       const child = this.lbwGroup.children.pop();
       child.geometry?.dispose();
     }
-    if (!lbw || !lbw.projectedPath || lbw.projectedPath.length < 2) return;
+    if (!lbw || !lbw.projectedPath || lbw.projectedPath.length < 2 || progress <= 0.02) return;
 
     const color =
       lbw.wickets === 'HITTING' ? 0xef4444 :
       lbw.wickets === "UMPIRE'S CALL" ? 0xf59e0b : 0x22c55e;
 
-    const vecs = lbw.projectedPath.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
+    const endIdx = Math.max(2, Math.round(lbw.projectedPath.length * Math.min(1, progress)));
+    const slice = lbw.projectedPath.slice(0, endIdx);
+    const vecs = slice.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
     const curve = new THREE.CatmullRomCurve3(vecs);
-    const geo = new THREE.TubeGeometry(curve, 32, 0.036, 8, false);
-    this.lbwGroup.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.86 })));
+    const geo = new THREE.TubeGeometry(curve, Math.max(12, slice.length * 2), 0.036, 8, false);
+    this.lbwGroup.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9 })));
 
-    // Impact ring on stumps plane z = -10.06
-    const ip = lbw.impactPoint;
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.045, 0.088, 24),
-      new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }),
-    );
-    ring.position.set(ip[0], Math.max(0.04, ip[1]), STUMPS_Z + 0.03);
-    this.lbwGroup.add(ring);
+    // Show stump impact ring + subtle glowing target dot once replayed ball reaches stumps plane
+    if (progress >= 0.88) {
+      const ip = lbw.impactPoint;
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.045, 0.095, 24),
+        new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }),
+      );
+      ring.position.set(ip[0], Math.max(0.04, ip[1]), STUMPS_Z + 0.03);
+      this.lbwGroup.add(ring);
+
+      const core = new THREE.Mesh(
+        new THREE.SphereGeometry(0.048, 12, 10),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.72 }),
+      );
+      core.position.set(ip[0], Math.max(0.04, ip[1]), STUMPS_Z + 0.01);
+      this.lbwGroup.add(core);
+    }
   }
 
   clearClickedRay() {

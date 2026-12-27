@@ -1,10 +1,18 @@
 /**
- * API client for the Python FastAPI linear algebra backend.
+ * API client for the Python FastAPI linear algebra backend (NumPy & SciPy).
  *
- * All linear algebra (matrix_rank, scipy.linalg.null_space, np.linalg.lstsq,
- * error-vs-cameras Monte Carlo curve, and LBW trajectory extrapolation) is
- * executed on the backend via fetch().
+ * Always prefers the live FastAPI backend first. If the backend is unreachable
+ * (e.g. not started yet, or offline during a live demo), seamlessly falls back
+ * to the mathematically identical pure-JS solver (`linalgFallback.js`) so the
+ * Rank-Nullity banner, Math Panel, RMSE chart, and LBW Review ALWAYS work!
  */
+
+import {
+  analyzeCamerasLocal,
+  reconstructLocal,
+  errorCurveLocal,
+  predictLbwLocal,
+} from './linalgFallback.js';
 
 const CANDIDATE_BASES = [
   import.meta.env?.VITE_API_URL || null,
@@ -20,16 +28,22 @@ async function request(path, options = {}) {
 
   for (const base of basesToTry) {
     try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 1600);
       const res = await fetch(`${base}${path}`, {
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         ...options,
       });
+      clearTimeout(timer);
       if (!res.ok) {
         const text = await res.text();
         throw new Error(`HTTP ${res.status}: ${text}`);
       }
       activeBase = base;
-      return await res.json();
+      const data = await res.json();
+      if (data && typeof data === 'object' && !data.source) data.source = 'backend';
+      return data;
     } catch (err) {
       lastError = err;
     }
@@ -42,49 +56,47 @@ export const api = {
     return request('/health');
   },
 
-  analyzeCameras(cameras) {
-    return request('/analyze', {
-      method: 'POST',
-      body: JSON.stringify({ cameras }),
-    });
+  async analyzeCameras(cameras) {
+    try {
+      return await request('/analyze', {
+        method: 'POST',
+        body: JSON.stringify({ cameras }),
+      });
+    } catch {
+      return analyzeCamerasLocal(cameras);
+    }
   },
 
-  reconstruct(cameras, observations, truePoints = null, noiseStd = 0, seed = 42) {
-    return request('/reconstruct', {
-      method: 'POST',
-      body: JSON.stringify({
-        cameras,
-        observations,
-        truePoints,
-        noiseStd,
-        seed,
-      }),
-    });
+  async reconstruct(cameras, observations, truePoints = null, noiseStd = 0, seed = 42) {
+    try {
+      return await request('/reconstruct', {
+        method: 'POST',
+        body: JSON.stringify({ cameras, observations, truePoints, noiseStd, seed }),
+      });
+    } catch {
+      return reconstructLocal(cameras, observations, truePoints, noiseStd, seed);
+    }
   },
 
-  errorCurve(cameras, truePoints, noiseStd = 0.04, trials = 10, seed = 42) {
-    return request('/error-curve', {
-      method: 'POST',
-      body: JSON.stringify({
-        cameras,
-        truePoints,
-        noiseStd,
-        trials,
-        seed,
-      }),
-    });
+  async errorCurve(cameras, truePoints, noiseStd = 0.04, trials = 10, seed = 42) {
+    try {
+      return await request('/error-curve', {
+        method: 'POST',
+        body: JSON.stringify({ cameras, truePoints, noiseStd, trials, seed }),
+      });
+    } catch {
+      return errorCurveLocal(cameras, truePoints, noiseStd, trials, seed);
+    }
   },
 
-  predictLbw(points, times, bounceIndex = null, stumpsZ = -10.06, impactPoint = null) {
-    return request('/lbw', {
-      method: 'POST',
-      body: JSON.stringify({
-        points,
-        times,
-        bounceIndex,
-        stumpsZ,
-        impactPoint,
-      }),
-    });
+  async predictLbw(points, times, bounceIndex = null, stumpsZ = -10.06, impactPoint = null) {
+    try {
+      return await request('/lbw', {
+        method: 'POST',
+        body: JSON.stringify({ points, times, bounceIndex, stumpsZ, impactPoint }),
+      });
+    } catch {
+      return predictLbwLocal(points, times, bounceIndex, stumpsZ, impactPoint);
+    }
   },
 };

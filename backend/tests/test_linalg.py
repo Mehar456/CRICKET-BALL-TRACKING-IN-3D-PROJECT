@@ -84,6 +84,21 @@ def test_two_parallel_and_antiparallel_cameras_keep_nullity_one():
     assert res_opp["rank"] == 2
     assert res_opp["nullity"] == 1
     assert res_opp["hasParallelWarning"] is True
+    assert res_opp["geometryQuality"] == "degenerate"
+
+    # Slightly separated cameras (matching user's screenshot: az 81 el 12 vs az 90 el 10):
+    # mathematically Rank 3, but ill-conditioned (~9.2 deg apart, cond(A) ~ 12.6) -> MUST warn!
+    res_near = analyze_cameras([
+        {"name": "Cam 1", "azimuth": 81.0, "elevation": 12.0},
+        {"name": "Cam 2", "azimuth": 90.0, "elevation": 10.0},
+    ])
+    assert res_near["rank"] == 3
+    assert res_near["nullity"] == 0
+    assert res_near["geometryQuality"] == "weak"
+    assert res_near["hasParallelWarning"] is True
+    assert res_near["conditionNumber"] >= 5.0
+    assert res_near["parallelPairs"][0]["severity"] == "near-parallel"
+    assert "only" in res_near["warningMessage"]
 
 
 def test_exact_lstsq_recovery_zero_noise():
